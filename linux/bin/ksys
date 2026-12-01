@@ -88,6 +88,33 @@ def get_service_name() -> str:
     raise Exception("Couldn't detect service name: no ancestor directory contains `.ksys/` and you're not in `/srv/*/` or `/etc/*/`.")
 
 
+def get_port(path: Optional[Path | str] = None) -> Optional[int]:
+    """Parse port from an nginx config file or from .ksys/*nginx* in a directory."""
+    if path is None:
+        p = get_dotksys_path()
+        if not p: return None
+    else:
+        p = Path(path)
+        if (p / '.ksys').is_dir():
+            p = p / '.ksys'
+
+    if p.is_file():
+        files = [p]
+    elif p.is_dir():
+        files = sorted(p.glob('*nginx*'))
+    else:
+        return None
+
+    for f in files:
+        if f.name.endswith('~') or '#' in f.name: continue
+        for line in f.read_text().splitlines():
+            if line.strip().startswith('#'): continue
+            m = re.search(r'proxy_pass\s+https?://[^:/]+:(\d+)', line)
+            if m:
+                return int(m.group(1))
+    return None
+
+
 ## Subcommands:
 
 def stat(args:argparse.Namespace) -> None:
@@ -256,13 +283,15 @@ def test(args:argparse.Namespace) -> None:
     service_name = args.service or get_service_name()
     dotksys_path = get_dotksys_path()
     test_config_path = dotksys_path / 'test.json' if dotksys_path else None
-    if not test_config_path or not test_config_path.exists():
-        # TODO: Just request "http://localhost:{port}/".  Parse {port} from .ksys/*nginx*?
-        raise Exception('No .ksys/test.json found.  Create one with a list of test requests, e.g.:\n'
-                        '  [{"url": "http://localhost:8080/health", "status": 200}]')
-    test_config = json.loads(test_config_path.read_text())
-    if not isinstance(test_config, list):
-        raise Exception('.ksys/test.json must be a JSON array of test objects')
+    if test_config_path and test_config_path.exists():
+        test_config = json.loads(test_config_path.read_text())
+        if not isinstance(test_config, list):
+            raise Exception('.ksys/test.json must be a JSON array of test objects')
+    else:
+        if not (port := get_port(dotksys_path)):
+            raise Exception('No .ksys/test.json found and could not parse port from .ksys/*nginx*.  Create one with a list of test requests, e.g.:\n'
+                            '  [{"url": "http://localhost:8080/health", "status": 200}]')
+        test_config = [{'url': f'http://localhost:{port}/'}]
 
     # Restart the service
     print_and_run(['sudo', 'systemctl', 'restart', service_name])
